@@ -85,12 +85,17 @@ ENV PATH="/nix/var/nix/profiles/default/bin:${PATH}"
 # Install Chromium via Playwright (Chrome for Testing has no linux/arm64 build,
 # and Ubuntu's apt chromium is a snap stub). --with-deps installs the shared libraries.
 # The env vars make `npm install puppeteer` skip its own (unavailable) download and
-# point puppeteer at this binary. Note: Chrome's internal sandbox can't run in an
-# unprivileged container, so launch with --no-sandbox; the container is the boundary.
+# point puppeteer at this binary. The binary is under chrome-linux/ on amd64 but
+# chrome-linux-arm64/ on arm64, so resolve it here and fail the build if it's
+# missing. Note: Chrome's internal sandbox can't run in an unprivileged
+# container, so launch with --no-sandbox; the container is the boundary.
 RUN apt-get update \
     && npx -y playwright install --with-deps chromium \
     && rm -rf /var/lib/apt/lists/* \
-    && ln -s /root/.cache/ms-playwright/chromium-*/chrome-linux/chrome /usr/local/bin/chromium
+    && chrome_binary="$(ls -d /root/.cache/ms-playwright/chromium-*/chrome-linux*/chrome | head -n1)" \
+    && test -x "$chrome_binary" \
+    && ln -sf "$chrome_binary" /usr/local/bin/chromium \
+    && /usr/local/bin/chromium --version
 ENV PUPPETEER_SKIP_DOWNLOAD=true \
     PUPPETEER_SKIP_CHROMIUM_DOWNLOAD=true \
     PUPPETEER_EXECUTABLE_PATH=/usr/local/bin/chromium
