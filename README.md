@@ -141,8 +141,10 @@ The container uses:
 - `CLAUDE_CREDENTIALS` - Claude authentication
 - `GIT_USER_NAME` - Git commit author name
 - `GIT_USER_EMAIL` - Git commit author email
+- `NPM_TOKEN` - npm registry token; the container's `~/.npmrc` references `${NPM_TOKEN}` rather than copying it
+- `NPM_TOKEN_<NAME>` - any of these set on the host (e.g. `NPM_TOKEN_PERSONAL`) are passed through too, so a project can pick one with its own `.npmrc`: `//registry.npmjs.org/:_authToken=${NPM_TOKEN_PERSONAL}`
 
-After running `install.sh`, credentials are stored in `~/.claude-in-docker/.env`.
+After running `install.sh`, credentials are stored in `~/.claude-in-docker/.env`. A variable set in the environment you launch `claude-docker` from takes precedence over the same one in `.env`, so you can keep tokens in a secret store and export them from your shell instead.
 
 ### MCP Sign-In (OAuth)
 

@@ -15,6 +15,7 @@ source "$ROOT_DIR/lib/flags.sh"
 source "$ROOT_DIR/lib/container.sh"
 source "$ROOT_DIR/lib/credentials.sh"
 source "$ROOT_DIR/lib/oauth-relay.sh"
+source "$ROOT_DIR/lib/npm-tokens.sh"
 
 CONTAINER_NAME="claude-docker-global"
 
@@ -60,5 +61,6 @@ elif $DOCKER_SOCK_MODE; then
 fi
 
 start_oauth_relay
+collect_npm_token_env_args
 
 run_in_container "$@"

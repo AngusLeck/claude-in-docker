@@ -31,7 +31,9 @@ fi
 # Configure NPM token for private registry access
 if [ -n "$NPM_TOKEN" ]; then
     echo "✓ Configuring NPM authentication"
-    npm config set //registry.npmjs.org/:_authToken "$NPM_TOKEN"
+    # Reference the variable rather than copying its value, so a project .npmrc can
+    # pick another forwarded token (e.g. ${NPM_TOKEN_PERSONAL}) just as on the host.
+    npm config set //registry.npmjs.org/:_authToken '${NPM_TOKEN}'
 fi
 
 # Make host-absolute paths resolve inside the container.
