@@ -155,9 +155,9 @@ claude mcp remove <name> -s user
 claude mcp add -s user --transport http --callback-port 8765 <name> <url>
 ```
 
-`~/.claude.json` is shared with the containers, so this is the only place the port lives. When `claude-docker` starts, it launches a small relay (`lib/oauth-relay.py`) on the host that listens on `127.0.0.1` for every pinned callback port. When your browser hits the callback, the relay replays it inside the running claude-docker containers with `docker exec ... curl`; the container whose Claude is waiting on that port receives it. No container ports are published.
+`~/.claude.json` is shared with the containers, so this is the only place the port lives. When `claude-docker` starts, it launches a small relay (`lib/oauth-relay.py`) on the host. While a container's Claude is waiting on a pinned callback port, the relay listens on that port on `127.0.0.1`; the rest of the time it leaves the port free, so a Claude running on the host can sign in to the same server. When your browser hits the callback, the relay replays it inside the running claude-docker containers with `docker exec ... curl`; the container whose Claude is waiting on that port receives it. No container ports are published.
 
-- One relay serves every session; it exits once no claude-docker containers are running. It logs to `$TMPDIR/claude-docker-oauth-relay.log`.
+- One relay serves every session; it checks the containers every 2 seconds and exits once no claude-docker containers are running. If the host is using the port when a container starts a sign-in, the relay waits for the host to let go. It logs to `$TMPDIR/claude-docker-oauth-relay.log`.
 - Tokens land in the shared `~/.claude/.credentials.json`, so after signing in from one session, reconnect the server from `/mcp` in the others instead of signing in again. Avoid signing in from two sessions at once: the callback goes to whichever container answers first.
 - Needs `python3` on the host; without it the relay is skipped.
 

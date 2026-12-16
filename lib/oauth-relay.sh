@@ -4,7 +4,7 @@
 # Requires: ROOT_DIR to be set before calling.
 
 # Safe to call on every launch: does nothing when no MCP server has a pinned
-# oauth.callbackPort, and a relay already holding the port is left to serve it.
+# oauth.callbackPort, and exits at once if another relay is already running.
 start_oauth_relay() {
     if ! command -v python3 &>/dev/null; then
         return 0
