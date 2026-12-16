@@ -30,7 +30,13 @@ import time
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-IMAGE = "claude-dev-ubuntu:latest"
+# Every claude-docker container is the compose service "claude" in project "docker"
+# (named for the compose files' folder). Matching on the image tag instead would miss
+# containers started before the image was last rebuilt.
+CONTAINER_FILTERS = [
+    "--filter", "label=com.docker.compose.project=docker",
+    "--filter", "label=com.docker.compose.service=claude",
+]
 CALLBACK_PATH = "/callback"
 LOG_PATH = os.path.join(tempfile.gettempdir(), "claude-docker-oauth-relay.log")
 LOCK_PATH = os.path.join(tempfile.gettempdir(), "claude-docker-oauth-relay.lock")
@@ -65,7 +71,7 @@ def pinned_callback_ports():
 
 def running_containers():
     result = subprocess.run(
-        ["docker", "ps", "-q", "--filter", "ancestor=" + IMAGE],
+        ["docker", "ps", "-q"] + CONTAINER_FILTERS,
         capture_output=True,
         text=True,
     )
