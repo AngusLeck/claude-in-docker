@@ -5,17 +5,21 @@ When Claude Code authenticates an HTTP MCP server it waits for the browser to
 hit http://localhost:<port>/callback. Inside a container that listener is on the
 container's loopback, so the host browser's redirect lands nowhere.
 
-This relay listens on 127.0.0.1:<port> on the host for every MCP server with a
-pinned `oauth.callbackPort` in ~/.claude.json, and replays each /callback
-request inside the running containers with `docker exec ... curl`. The first
-container with a listener on that port gets it. No container ports are
-published.
+For every MCP server with a pinned `oauth.callbackPort` in ~/.claude.json,
+this relay listens on 127.0.0.1:<port> on the host only while some container
+has a listener on that port, i.e. while a sign-in is waiting for its callback.
+Each /callback request is replayed inside the running containers with
+`docker exec ... curl`; the first container with a listener gets it. No
+container ports are published.
 
-Started by the claude-docker launchers. Binds synchronously (so port problems
-are reported in the launching terminal), then detaches and exits once no
-claude-docker containers are left.
+Holding the port only on demand leaves it free the rest of the time, so a
+Claude running on the host can sign in to the same MCP server too.
+
+Started by the claude-docker launchers. One relay runs at a time (guarded by a
+lock file); it detaches and exits once no claude-docker containers are left.
 """
 
+import fcntl
 import json
 import os
 import subprocess
@@ -28,11 +32,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 IMAGE = "claude-dev-ubuntu:latest"
 CALLBACK_PATH = "/callback"
-# Lets a second launcher recognise a port already held by a relay.
-IDENTITY_PATH = "/claude-docker-oauth-relay"
 LOG_PATH = os.path.join(tempfile.gettempdir(), "claude-docker-oauth-relay.log")
+LOCK_PATH = os.path.join(tempfile.gettempdir(), "claude-docker-oauth-relay.lock")
 CURL_CONNECTION_REFUSED = 7
-IDLE_CHECK_SECONDS = 60
+POLL_SECONDS = 2
+# The launcher starts us just before its container, so don't exit for lack of
+# containers until this long after starting.
+STARTUP_GRACE_SECONDS = 60
+TCP_LISTEN_STATE = "0A"
 
 
 def pinned_callback_ports():
@@ -65,6 +72,37 @@ def running_containers():
     if result.returncode != 0:
         return None
     return result.stdout.split()
+
+
+def container_listening_ports(container_id):
+    """TCP ports with a listener inside the container, from /proc/net/tcp{,6}."""
+    result = subprocess.run(
+        ["docker", "exec", container_id, "cat", "/proc/net/tcp", "/proc/net/tcp6"],
+        capture_output=True,
+        text=True,
+    )
+    # tcp6 may be missing (non-zero exit) while tcp still printed fine.
+    ports = set()
+    for line in result.stdout.splitlines():
+        fields = line.split()
+        if len(fields) < 4 or fields[3] != TCP_LISTEN_STATE:
+            continue
+        _, _, port_hex = fields[1].rpartition(":")
+        try:
+            ports.add(int(port_hex, 16))
+        except ValueError:
+            pass
+    return ports
+
+
+def ports_awaiting_callback(callback_ports, container_ids):
+    """The pinned callback ports some container is currently listening on."""
+    awaiting = set()
+    for container_id in container_ids:
+        awaiting |= container_listening_ports(container_id) & callback_ports
+        if awaiting == callback_ports:
+            break
+    return awaiting
 
 
 def deliver_callback(port, path_and_query):
@@ -101,9 +139,7 @@ class CallbackRelayHandler(BaseHTTPRequestHandler):
         port = self.server.server_address[1]
         path = self.path.split("?", 1)[0]
 
-        if path == IDENTITY_PATH:
-            self.respond(200, "text/plain", b"claude-docker-oauth-relay")
-        elif path == CALLBACK_PATH:
+        if path == CALLBACK_PATH:
             delivered = deliver_callback(port, self.path)
             if delivered is None:
                 self.respond(
@@ -135,28 +171,29 @@ def log(message):
     sys.stderr.flush()
 
 
-def port_held_by_relay(port):
+def acquire_single_instance_lock():
+    """Hold an exclusive lock for our lifetime; None if another relay has it."""
+    lock_file = open(LOCK_PATH, "w")
     try:
-        url = "http://127.0.0.1:%d%s" % (port, IDENTITY_PATH)
-        with urllib.request.urlopen(url, timeout=1) as response:
-            return response.read() == b"claude-docker-oauth-relay"
-    except Exception:
-        return False
+        fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        lock_file.close()
+        return None
+    return lock_file
 
 
-def bind_servers(ports):
-    servers = []
-    for port in ports:
-        try:
-            servers.append(ThreadingHTTPServer(("127.0.0.1", port), CallbackRelayHandler))
-        except OSError:
-            if not port_held_by_relay(port):
-                print(
-                    "Warning: MCP OAuth callback port %d is in use by another program; "
-                    "sign-in for MCP servers using it won't reach the container." % port,
-                    file=sys.stderr,
-                )
-    return servers
+def bind(port):
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", port), CallbackRelayHandler)
+    except OSError:
+        return None
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+def release(server):
+    server.shutdown()
+    server.server_close()
 
 
 def detach():
@@ -172,21 +209,46 @@ def detach():
 
 
 def main():
-    servers = bind_servers(pinned_callback_ports())
-    if not servers:
+    if not pinned_callback_ports():
         return
+    lock_file = acquire_single_instance_lock()
+    if lock_file is None:
+        return  # another relay is already serving
 
     detach()
-    log("relaying ports %s" % ", ".join(str(s.server_address[1]) for s in servers))
-    for server in servers:
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+    started_at = time.time()
+    log("started; watching for containers awaiting an OAuth callback")
+    servers_by_port = {}
+    ports_reported_busy = set()
 
-    # The launcher starts us just before its container, so check after a delay.
     while True:
-        time.sleep(IDLE_CHECK_SECONDS)
-        if running_containers() == []:
+        container_ids = running_containers()
+        if container_ids == [] and time.time() - started_at > STARTUP_GRACE_SECONDS:
+            for server in servers_by_port.values():
+                release(server)
             log("no claude-docker containers running; exiting")
             return
+
+        callback_ports = set(pinned_callback_ports())
+        awaiting = ports_awaiting_callback(callback_ports, container_ids or [])
+
+        for port in sorted(set(servers_by_port) - awaiting):
+            release(servers_by_port.pop(port))
+            log("released port %d" % port)
+
+        for port in sorted(awaiting - set(servers_by_port)):
+            server = bind(port)
+            if server is None:
+                if port not in ports_reported_busy:
+                    log("port %d is awaited in a container but in use on the host; "
+                        "will retry" % port)
+                    ports_reported_busy.add(port)
+                continue
+            servers_by_port[port] = server
+            ports_reported_busy.discard(port)
+            log("holding port %d for a container sign-in" % port)
+
+        time.sleep(POLL_SECONDS)
 
 
 if __name__ == "__main__":
