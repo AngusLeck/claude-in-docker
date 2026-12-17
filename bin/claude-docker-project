@@ -15,6 +15,7 @@ ROOT_DIR="$(dirname "$SCRIPT_DIR")"
 source "$ROOT_DIR/lib/flags.sh"
 source "$ROOT_DIR/lib/credentials.sh"
 source "$ROOT_DIR/lib/oauth-relay.sh"
+source "$ROOT_DIR/lib/npm-tokens.sh"
 source "$ROOT_DIR/lib/sessions.sh"
 
 PROJECT_DIR="$(pwd)"
@@ -114,6 +115,8 @@ CLIENT_TTY="$(tty 2>/dev/null || true)"
 RUN_ARGS=(--name "$CONTAINER_NAME" --label "cid.project=$PROJECT_NAME" --label "cid.dir=$PROJECT_DIR"
     --label "cid.client_pid=$$" --label "cid.tty=$CLIENT_TTY"
     -e "CID_NAME=$CONTAINER_NAME" -e "CID_DIR=$PROJECT_DIR")
+collect_npm_token_env_args
+RUN_ARGS+=(${NPM_TOKEN_ENV_ARGS[@]+"${NPM_TOKEN_ENV_ARGS[@]}"})
 for port_spec in ${PUBLISH_PORTS[@]+"${PUBLISH_PORTS[@]}"}; do
     RUN_ARGS+=(--publish "$(publish_value "$port_spec")")
 done
