@@ -31,4 +31,4 @@ config/
 
 # Temporary files
 *.tmp
-*.bak
+*.bak__pycache__/
